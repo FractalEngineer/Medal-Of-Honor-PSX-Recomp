@@ -83,6 +83,7 @@
 #include "moh_vr_frustum.h"
 #include "moh_vr_raycast.h"
 #include "moh_vr_hud.h"
+#include "moh_vr_launcher.h"
 
 #define FUN_80084718 0x80084718u
 /* Geometry pass: entity -> screen geometry. FUN_80082948 dispatches here on
@@ -1412,6 +1413,9 @@ static void vr_entity_activate(void) {
 }
 
 PSX_MOD_CONSTRUCTOR(psx_register_moh_vr_stereo_plugin) {
+    /* RecompLauncher writes [vr] instead of environment variables; apply its
+     * profile before the reads below. Explicit VR environment always wins. */
+    (void)moh_vr_launcher_apply();
     const char* e;
 #if defined(PSX_PGXP) && PSX_PGXP
     if ((e = getenv("PSX_VR_PROJECTIVE")) && *e) g_projective = atoi(e) != 0;

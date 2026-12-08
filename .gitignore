@@ -87,6 +87,7 @@ starvation_dump.jsonl
 !/catalog_identity.json
 !/disc_probe.json
 !/.recomp.json
+!/recomplauncher.json
 
 # User-staged source dump (Redump cue/bins + optional BIOS) - never commit
 /Input/

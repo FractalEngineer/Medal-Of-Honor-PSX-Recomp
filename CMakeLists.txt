@@ -39,9 +39,21 @@ if(NOT IS_DIRECTORY "${PSX_PRELOADED_MODS}")
 endif()
 
 option(MOH_PGXP "Compile precision provenance hooks for VR projective rendering" ON)
+# One configure/build tree for the game and its packaged overlay emitters.
+option(MOH_RELEASE_TOOLS "Build release emitters in the same build tree" OFF)
 set(MOH_PRECISION_OPTIONS)
 if(MOH_PGXP)
     list(APPEND MOH_PRECISION_OPTIONS PGXP)
+endif()
+if(MOH_RELEASE_TOOLS)
+    set(_moh_saved_testing "${BUILD_TESTING}")
+    set(BUILD_TESTING OFF)
+    set(PSXRECOMP_ENABLE_CHD OFF)
+    set(PSXRECOMP_STATIC_CLI ON)
+    add_subdirectory("${PSXRECOMP_ROOT}/recompiler" "${CMAKE_CURRENT_BINARY_DIR}/emitters")
+    set(BUILD_TESTING "${_moh_saved_testing}")
+    set_target_properties(psxrecomp-game psxrecomp-bios PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 endif()
 psxrecomp_add_game_runtime(psx-runtime
     ${MOH_PRECISION_OPTIONS}
@@ -68,12 +80,14 @@ target_sources(psx-runtime PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/vr/psx_vr_stereo.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/vr/moh_vr_input.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/vr/moh_vr_hud.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/vr/moh_vr_launcher.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/vr/moh_vr_aim.c")
 
 # Opt-in mouse and keyboard plugin and its game-specific input adapter.
 target_sources(psx-runtime PRIVATE
     controls/mouse_keyboard/moh_mkb.c
     controls/mouse_keyboard/moh_mkb_input.c
+    controls/mouse_keyboard/moh_mkb_launcher.c
     controls/mouse_keyboard/moh_mkb_guest.c
     controls/mouse_keyboard/moh_mkb_plugin.c)
 
@@ -111,9 +125,24 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME moh_mkb_guest_test COMMAND moh_mkb_guest_test)
 
+    add_executable(moh_mkb_launcher_test
+        controls/mouse_keyboard/test_moh_mkb_launcher.c
+        controls/mouse_keyboard/moh_mkb_launcher.c)
+    set_target_properties(moh_mkb_launcher_test PROPERTIES
+        C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    add_test(NAME moh_mkb_launcher_test COMMAND moh_mkb_launcher_test)
+
+    add_executable(moh_vr_launcher_test
+        vr/test_moh_vr_launcher.c
+        vr/moh_vr_launcher.c)
+    set_target_properties(moh_vr_launcher_test PROPERTIES
+        C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    add_test(NAME moh_vr_launcher_test COMMAND moh_vr_launcher_test)
+
     add_executable(moh_mkb_plugin_test
         controls/mouse_keyboard/test_moh_mkb_plugin.c
         controls/mouse_keyboard/moh_mkb.c
+        controls/mouse_keyboard/moh_mkb_launcher.c
         controls/mouse_keyboard/moh_mkb_input.c)
     target_include_directories(moh_mkb_plugin_test PRIVATE "${PSXRECOMP_ROOT}/runtime/include")
     target_link_libraries(moh_mkb_plugin_test PRIVATE ${PSX_SDL_LIBRARIES})

@@ -1,4 +1,5 @@
 #include "moh_mkb.h"
+#include "moh_mkb_launcher.h"
 #include "mod_plugins.h"
 #include "cpu_state.h"
 #include "psx_keybinds.h"
@@ -19,6 +20,42 @@ static int transform_installed, mouse_policy_installed;
 static uint32_t mouse_strafe = 128;
 static int look_sensitivity, aim_sensitivity, aimed_zoom;
 static int selecting_slot = -1, selection_age, cycle_held[2];
+static MohMkbLauncherSettings launcher_settings;
+static int launcher_settings_loaded;
+
+/* RecompLauncher starts the game with --no-launcher and passes its own config
+ * file. Honor its [mkb] and [mkb_bindings] tables only when the launcher
+ * actually started us, so a stand-alone profile is never overridden by a
+ * stale settings.toml. */
+static void load_launcher_settings(void) {
+    memset(&launcher_settings, 0, sizeof(launcher_settings));
+    launcher_settings_loaded = 0;
+    const char *launcher = getenv("RECOMPLAUNCHER");
+    if (!launcher || !*launcher || !strcmp(launcher, "0")) return;
+    const char *path = getenv("MOH_LAUNCHER_CONFIG");
+    if (!path || !*path) path = getenv("MOH_SETTINGS_PATH");
+    if (!path || !*path) return;
+    moh_mkb_launcher_read(&launcher_settings, path);
+    launcher_settings_loaded = 1;
+}
+
+static void apply_launcher_overrides(void) {
+    if (!launcher_settings_loaded) return;
+    int found = 0;
+    int value = moh_mkb_launcher_integer(&launcher_settings, "look_sensitivity", &found);
+    if (found && value >= 1 && value <= 10) look_sensitivity = value;
+    value = moh_mkb_launcher_integer(&launcher_settings, "aim_sensitivity", &found);
+    if (found && value >= 1 && value <= 10) aim_sensitivity = value;
+    value = moh_mkb_launcher_integer(&launcher_settings, "aimed_zoom", &found);
+    if (found && value >= 100 && value <= 250) aimed_zoom = value;
+    aim.zoom_percent = aimed_zoom;
+    for (int i = 0; i < MOH_MKB_ACTION_COUNT; ++i) {
+        char id[64], tokens[192];
+        snprintf(id, sizeof(id), "bind_%s", moh_mkb_action_id((MohMkbAction)i));
+        if (moh_mkb_launcher_binding_tokens(&launcher_settings, id, tokens, sizeof(tokens)))
+            (void)moh_mkb_controls_set(&controls, (MohMkbAction)i, tokens);
+    }
+}
 
 static int option_integer(const char *id, int fallback, int minimum, int maximum) {
     char value[24], *end;
@@ -225,6 +262,7 @@ static void refresh_options(void) {
     aim_sensitivity = option_integer("aim_sensitivity", 4, 1, 10);
     aimed_zoom = option_integer("aimed_zoom", 125, 100, 250);
     aim.zoom_percent = aimed_zoom;
+    apply_launcher_overrides();
 }
 
 static int option_changed(const char *id, const char *value) {
@@ -271,6 +309,7 @@ static void restored(void) {
 
 static void activate(void) {
     if (active) return;
+    load_launcher_settings();
     refresh_options();
     clear_transient();
     profile_context = 0;
