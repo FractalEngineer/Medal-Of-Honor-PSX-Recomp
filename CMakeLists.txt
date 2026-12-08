@@ -136,7 +136,8 @@ if(BUILD_TESTING)
     target_include_directories(moh_mod_binding_options_test PRIVATE
         "${PSXRECOMP_ROOT}/runtime/include" "${PSXRECOMP_ROOT}/recompiler/include"
         "${PSXRECOMP_ROOT}/recompiler/lib/toml11")
-    target_link_libraries(moh_mod_binding_options_test PRIVATE chdr-static)
+    target_link_libraries(moh_mod_binding_options_test PRIVATE chdr-static
+        recomp-mod-core::core recomp-image-core::core)
     set_target_properties(moh_mod_binding_options_test PROPERTIES
         CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
     add_test(NAME moh_mod_binding_options_test COMMAND moh_mod_binding_options_test)
