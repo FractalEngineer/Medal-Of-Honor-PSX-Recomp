@@ -68,7 +68,8 @@ target_sources(psx-runtime PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/vr/psx_vr_stereo.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/vr/moh_vr_input.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/vr/moh_vr_hud.c"
-    "${CMAKE_CURRENT_SOURCE_DIR}/vr/moh_vr_aim.c")
+    "${CMAKE_CURRENT_SOURCE_DIR}/vr/moh_vr_aim.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/vr/moh_vr_scope.c")
 
 # Opt-in mouse and keyboard plugin and its game-specific input adapter.
 target_sources(psx-runtime PRIVATE

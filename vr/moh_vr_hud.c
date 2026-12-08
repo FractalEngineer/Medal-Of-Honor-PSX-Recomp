@@ -12,38 +12,58 @@ static int initialized,enabled,test_mode,native_ready;
 static int widths[2]={W,W},heights[2]={H,H};
 static float pixel_aspect=1;
 static unsigned replacement_mask;
-void moh_vr_hud_frame(float aspect) {replacement_mask=0;native_ready=0;pixel_aspect=isfinite(aspect)&&aspect>.1f&&aspect<8?aspect:1;}
+void moh_vr_hud_frame(float aspect) {
+    replacement_mask=0;native_ready=0;
+    pixel_aspect=isfinite(aspect)&&aspect>.1f&&aspect<8?aspect:1;
+}
 unsigned moh_vr_hud_replacement_mask(void) {return replacement_mask;}
 
 int moh_vr_hud_wants_native(void) {
     const char *v=getenv("PSX_VR_WRIST_HUD");return v && atoi(v)!=0;
 }
+int moh_vr_native_surface_allowed(int requested, int stereo_proof,
+                                  unsigned completed_pairs,
+                                  int pause_active, int gameplay_active,
+                                  int scene_idle) {
+    if (!requested) return 1;
+    /* Native XR begin/view failures pass scene_idle=0 and therefore cannot
+     * fall back to the flat layer. Four missed scene intervals prove frontend
+     * ownership even when the mission-complete transition left a stale player
+     * pointer behind, matching the Underground frontend gate. */
+    (void)completed_pairs;
+    return !stereo_proof || pause_active || !gameplay_active || scene_idle;
+}
+static int decode_panel(const uint8_t *black,const uint8_t *white,int side,
+                        uint8_t *output) {
+    const int x=side?374:16,y=side?8:12;
+    const int w=side?128:96,h=side?36:96;
+    int coverage=0;
+    widths[side]=w;heights[side]=h;
+    for(int row=0;row<h;row++)for(int col=0;col<w;col++) {
+        unsigned source=((row+y)*512+col+x)*4;
+        unsigned dest=((h-1-row)*w+col)*4;
+        int delta[3],sum=0;
+        for(int c=0;c<3;c++){delta[c]=(int)white[source+c]-black[source+c];sum+=delta[c];}
+        /* Dual mattes preserve opaque black artwork; never colour-key HUD. */
+        if(delta[0]<-2 || delta[1]<-2 || delta[2]<-2 ||
+           abs(delta[0]-delta[1])>3 || abs(delta[1]-delta[2])>3)return -1;
+        int alpha=255-(sum+1)/3;if(alpha<0)alpha=0;if(alpha>255)alpha=255;
+        output[dest+3]=alpha;
+        for(int c=0;c<3;c++) {
+            int value=alpha?(black[source+c]*255+alpha/2)/alpha:0;
+            output[dest+c]=value>255?255:value;
+        }
+        if(alpha>128)coverage++;
+    }
+    return coverage;
+}
 int moh_vr_hud_set_native(const uint8_t *black,const uint8_t *white) {
     native_ready=0;
     if(!black || !white)return 0;
-    const int rects[2][4]={{16,12,96,96},{374,8,128,36}};
-    int coverage[2]={0,0};
-    for(int side=0;side<2;side++) {
-        int x=rects[side][0],y=rects[side][1],w=rects[side][2],h=rects[side][3];
-        widths[side]=w;heights[side]=h;
-        for(int row=0;row<h;row++)for(int col=0;col<w;col++) {
-            unsigned source=((row+y)*512+col+x)*4;
-            unsigned dest=((h-1-row)*w+col)*4;
-            int delta[3],sum=0;
-            for(int c=0;c<3;c++){delta[c]=(int)white[source+c]-black[source+c];sum+=delta[c];}
-            /* Dual mattes preserve opaque black artwork; never colour-key HUD. */
-            if(delta[0]<-2 || delta[1]<-2 || delta[2]<-2 ||
-               abs(delta[0]-delta[1])>3 || abs(delta[1]-delta[2])>3)return 0;
-            int alpha=255-(sum+1)/3;if(alpha<0)alpha=0;if(alpha>255)alpha=255;
-            pixels[side][dest+3]=alpha;
-            for(int c=0;c<3;c++) {
-                int value=alpha?(black[source+c]*255+alpha/2)/alpha:0;
-                pixels[side][dest+c]=value>255?255:value;
-            }
-            if(alpha>128)coverage[side]++;
-        }
-    }
-    native_ready=(coverage[0]>=50?1:0)|(coverage[1]>=5?2:0);
+    const int left=decode_panel(black,white,0,pixels[0]);
+    const int right=decode_panel(black,white,1,pixels[1]);
+    if(left<0 || right<0)return 0;
+    native_ready=(left>=50?1u:0u)|(right>=5?2u:0u);
     if(!native_ready)return 0;
     static int dumped;
     const char *directory=getenv("PSX_VR_WRIST_DUMP_DIRECTORY");
@@ -153,6 +173,13 @@ void moh_vr_hud_prepare(void) {
 #else
 void moh_vr_hud_prepare(void) {}
 int moh_vr_hud_wants_native(void) {return 0;}
+int moh_vr_native_surface_allowed(int requested, int stereo_proof,
+                                  unsigned completed_pairs,
+                                  int pause_active, int gameplay_active,
+                                  int scene_idle) {
+    (void)stereo_proof;(void)completed_pairs;(void)pause_active;
+    (void)gameplay_active;(void)scene_idle;return requested!=0;
+}
 int moh_vr_hud_set_native(const uint8_t *black,const uint8_t *white) {(void)black;(void)white;return 0;}
 void moh_vr_hud_frame(float aspect) {(void)aspect;}
 unsigned moh_vr_hud_replacement_mask(void) {return 0;}
