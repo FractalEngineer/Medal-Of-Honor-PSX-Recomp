@@ -81,7 +81,8 @@ target_sources(psx-runtime PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/vr/moh_vr_input.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/vr/moh_vr_hud.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/vr/moh_vr_launcher.c"
-    "${CMAKE_CURRENT_SOURCE_DIR}/vr/moh_vr_aim.c")
+    "${CMAKE_CURRENT_SOURCE_DIR}/vr/moh_vr_aim.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/vr/moh_vr_scope.c")
 
 # Opt-in mouse and keyboard plugin and its game-specific input adapter.
 target_sources(psx-runtime PRIVATE
@@ -138,6 +139,15 @@ if(BUILD_TESTING)
     set_target_properties(moh_vr_launcher_test PROPERTIES
         C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
     add_test(NAME moh_vr_launcher_test COMMAND moh_vr_launcher_test)
+
+    add_executable(moh_vr_scope_test
+        vr/test_moh_vr_scope.c
+        vr/moh_vr_scope.c)
+    target_include_directories(moh_vr_scope_test PRIVATE "${PSXRECOMP_ROOT}/runtime/include")
+    if(NOT WIN32)
+        target_link_libraries(moh_vr_scope_test PRIVATE m)
+    endif()
+    add_test(NAME moh_vr_scope_test COMMAND moh_vr_scope_test)
 
     add_executable(moh_mkb_plugin_test
         controls/mouse_keyboard/test_moh_mkb_plugin.c

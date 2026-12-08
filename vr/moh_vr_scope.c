@@ -1,0 +1,25 @@
+#include "moh_vr_scope.h"
+
+#include <limits.h>
+#include <math.h>
+
+int moh_vr_scope_held(const PSXModOpenXRInput* input, unsigned weapon_id,
+                      int paused) {
+    return input && input->struct_size == sizeof *input && input->focused &&
+           !paused && weapon_id == MOH_VR_SCOPE_WEAPON_ID &&
+           input->squeeze_active[1] && isfinite(input->squeeze[1]) &&
+           input->squeeze[1] >= .55f && input->squeeze[1] <= 1.0f;
+}
+
+int moh_vr_scope_apply_zoom(PSXModRenderView* view, double zoom) {
+    if (!view || view->struct_size != sizeof *view ||
+        !isfinite(zoom) || zoom < 1.0 || zoom > 8.0 ||
+        view->fx_q16 <= 0 || view->fy_q16 <= 0) return 0;
+    const double fx = view->fx_q16 * zoom;
+    const double fy = view->fy_q16 * zoom;
+    if (!isfinite(fx) || !isfinite(fy) ||
+        fx > INT_MAX || fy > INT_MAX) return 0;
+    view->fx_q16 = (int32_t)lround(fx);
+    view->fy_q16 = (int32_t)lround(fy);
+    return 1;
+}

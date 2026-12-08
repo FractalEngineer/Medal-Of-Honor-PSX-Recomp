@@ -79,6 +79,7 @@
 #include <math.h>
 #include "moh_vr_input.h"
 #include "moh_vr_aim.h"
+#include "moh_vr_scope.h"
 #include "moh_vr_weapons.h"
 #include "moh_vr_frustum.h"
 #include "moh_vr_raycast.h"
@@ -109,6 +110,7 @@
 #define VSYNC_80016E38 0x80016e38u
 #define RENDER_WAIT_80090B80 0x80090b80u
 #define MOH_FLIP_PERIOD_VBLANKS 2u   /* 30 Hz game: flips every 2 VBlanks */
+#define MOH_VR_FRONTEND_IDLE_VBLANKS 30u
 
 #define VR_ENTITY_SLOTS 256
 #define VR_PROBE_PERIOD 20u   /* calls between entity position samples */
@@ -320,6 +322,19 @@ static int vr_mp_active(void) {
 static uint32_t vr_weapon_player(void) {
     return psx_mod_read_word(vr_mp_active()?0x8009943cu:0x8009d654u);
 }
+static int vr_gameplay_active(void) {
+    if (g_scene_mp) {
+        if (!vr_mp_active()) return 0;
+        const uint32_t player=vr_weapon_player();
+        return player>=0x80000000u && player<0x801ff000u &&
+               psx_mod_read_word(player+8u)==1u;
+    }
+    const uint32_t player=vr_weapon_player();
+    if (player<0x80000000u || player>=0x801ff000u ||
+        psx_mod_read_word(player+8u)!=1u) return 0;
+    const uint32_t input=psx_mod_read_word(player+904u);
+    return input==player+784u;
+}
 static int g_weapon_aim; /* Experimental shot override, explicitly opt-in. */
 static int g_weapon_pose, g_weapon_outer, g_weapon_inner;
 static double g_weapon_model_units_per_meter=850;
@@ -338,6 +353,7 @@ static int g_laser_bright=160;           /* PSX_VR_LASER_BRIGHT: beam red 1..255
 static double g_laser_muzzle[3]={0,0,0}; /* model-space offset from the pivot */
 static int g_laser_axis=2;               /* model axis the barrel points along */
 static double g_laser_sign=1;            /* +1/-1 flips that axis */
+static int g_scope_active;
 static int g_laser_valid;                /* placement captured for this eye */
 static int g_laser_grip;                 /* right grip held, sampled off-replay */
 static unsigned g_synthetic_controller_frame;
@@ -502,8 +518,33 @@ static uint32_t g_stereo_success;
 static int g_menu_surface=1,g_menu_flat;
 static double g_menu_distance=2,g_menu_width=2;
 static int g_native_surface=-1;
-static uint32_t g_scene_age=4;
-static void vr_native_surface_mode(int enabled) {
+static uint32_t g_native_surface_gameplay_refusals;
+static int g_native_surface_refusal_reported;
+static uint32_t g_scene_age=MOH_VR_FRONTEND_IDLE_VBLANKS;
+static void vr_native_surface_mode(int enabled,int scene_idle) {
+    const int gameplay_active=vr_gameplay_active();
+    if(enabled && !moh_vr_native_surface_allowed(
+            enabled,g_stereo,g_stereo_success,g_menu_flat,
+            gameplay_active,scene_idle)) {
+        ++g_native_surface_gameplay_refusals;
+        psx_mod_counter_add("mohu.vr.native_surface.gameplay_refused",1);
+        if(!g_native_surface_refusal_reported) {
+            g_native_surface_refusal_reported=1;
+            fprintf(stdout,
+                    "mohu-vr-diag: refused flat native surface during "
+                    "gameplay pairs=%u menu=%d\n",
+                    g_stereo_success,g_menu_flat?1:0);
+            fflush(stdout);
+        }
+        /* A previous menu/startup plane must be suspended as soon as the
+         * gameplay predicate is live; retaining it is the visible flat frame. */
+        if(g_native_surface==1) {
+            if(g_openxr && !psx_mod_openxr_native_surface(0,0,0))return;
+            g_native_surface=0;
+            (void)psx_mod_set_stereo_presentation(1);
+        }
+        return;
+    }
     if(!g_stereo || g_native_surface==enabled)return;
     if(g_openxr && !psx_mod_openxr_native_surface(enabled?g_menu_distance:0,
                                      enabled?g_menu_width:0,enabled?g_units_per_meter:0))return;
@@ -555,8 +596,8 @@ static void vr_surface_vblank(void) {
     /* Explicit render-activity policy: allow two missed 30Hz draw intervals
      * before returning to native UI/video presentation. A claimed draw keeps
      * failures on the scene's empty-layer path, never a flat gameplay fallback. */
-    if(g_scene_age<4)g_scene_age++;
-    if(g_scene_age>=4)vr_native_surface_mode(1);
+    if(g_scene_age<MOH_VR_FRONTEND_IDLE_VBLANKS)g_scene_age++;
+    if(g_scene_age>=MOH_VR_FRONTEND_IDLE_VBLANKS)vr_native_surface_mode(1,1);
 }
 static int g_stereo_fault, g_stereo_fault_done, g_stereo_fault_hold;
 static uint32_t g_interp_hz;  /* PSX_VR_INTERP_HZ: 0 = follow display refresh */
@@ -631,7 +672,13 @@ static int vr_draw_mp_control(CPUState *cpu,const PSXModRenderPass *pass) {
     return 1;
 }
 
-static void vr_hud_unlink_health(uint32_t ot,uint32_t buffer) {
+static int vr_native_damage_packet(uint32_t command) {
+    return psx_mod_read_word(command)==0x20000040u &&
+           psx_mod_read_word(command+4u)==0x002C003Cu &&
+           psx_mod_read_word(command+8u)==0x001E001Eu &&
+           psx_mod_read_word(command+12u)==0x001E0058u;
+}
+static void vr_hud_unlink_health(uint32_t ot,uint32_t buffer,int replace_left) {
     /* Native 80060AFC owns these two alternating packet arrays. Inspect only
      * bucket zero, where that producer links them; retain notification packets. */
     uint32_t previous=ot,next=psx_mod_read_word(previous)&0xffffffu;
@@ -644,7 +691,15 @@ static void vr_hud_unlink_health(uint32_t ot,uint32_t buffer) {
         int health=node>=ring && node<ring+32u*24u && (node-ring)%48u==0 &&
                    (tag>>24)==11 && (op&0xfcu)==0x28u;
         int compass=node==0x800ad170u+buffer*40u && (tag>>24)==9 && (op&0xfcu)==0x2cu;
-        if(health || compass)psx_mod_write_word(previous,(psx_mod_read_word(previous)&0xff000000u)|(tag&0xffffffu));
+        int damage=(tag>>24)==4u && op==0x20u &&
+                   vr_native_damage_packet(node+4u);
+        int remove_health=replace_left && health;
+        int remove_compass=replace_left && compass;
+        if(damage)
+            psx_mod_counter_add("mohu.vr.hud.damage_screen_suppressed",1);
+        if(remove_health || remove_compass || damage)
+            psx_mod_write_word(previous,
+                (psx_mod_read_word(previous)&0xff000000u)|(tag&0xffffffu));
         else previous=node;
         next=tag&0xffffffu;
     }
@@ -722,7 +777,9 @@ static int vr_draw_scene(CPUState* cpu, const PSXModRenderPass* pass) {
     VR_SPAN_END(PSX_TRACE_GAME_ICON);
     /* ClearOTagR initializes 512 entries; DrawOTag starts from the final one.
      * 0x800172D8 is DrawOTag, confirmed by its own debug-string producer. */
-    if(hud_mask&1u)vr_hud_unlink_health(psx_mod_read_word(ctx+8728u),psx_mod_read_word(ctx+8732u));
+    if((hud_mask&1u) || g_stereo)
+        vr_hud_unlink_health(psx_mod_read_word(ctx+8728u),
+            psx_mod_read_word(ctx+8732u),hud_mask&1u);
     VR_SPAN_BEGIN(PSX_TRACE_GAME_SUBMIT);
     vr_guest_call(cpu, 0x800172d8u, psx_mod_read_word(ctx + 8728u) + 511u * 4u,
                   0, 0, ra);
@@ -882,13 +939,7 @@ static void vr_wait_entry(CPUState* cpu, uint32_t address) {
     if(mp && !vr_mp_active())return;
     g_scene_mp=mp;
     g_level_root_frame=0;
-    /* Actions are only fresh at the offline input boundary, never inside an eye
-     * replay, so cache the right grip here for the laser. */
-    if (g_laser) {
-        PSXModOpenXRInput li;memset(&li,0,sizeof li);li.struct_size=sizeof li;
-        g_laser_grip = psx_mod_openxr_input(&li) && li.squeeze_active[1] &&
-                       li.squeeze[1]>=.55f && li.squeeze[1]<=1;
-    }
+    g_scope_active=0;
     if (g_stereo && g_stereo_fault_done && g_stereo_fault_hold) return;
     uint32_t index = psx_mod_read_word(mp?0x80098b70u:0x8009c824u);
     if (index > 1u) return;
@@ -906,10 +957,26 @@ static void vr_wait_entry(CPUState* cpu, uint32_t address) {
     if (g_stereo) {
         uint32_t world=psx_mod_read_word(mp?0x80099434u:0x8009cc64u),camera=vr_weapon_player();
         if(world<0x80000000u || world>=0x80200000u || camera<0x80000000u || camera>=0x80200000u)return;
-        g_scene_age=0;vr_native_surface_mode(0);
+        g_scene_age=0;vr_native_surface_mode(0,0);
         PSXModStereoFrame frame;
         /* Native pause flag: measured 0->1 writer 80062760 after Start. */
         g_menu_flat=!mp && g_menu_surface && psx_mod_read_word(0x8009a61cu)==1u;
+        /* Actions are only fresh outside the eye replay. The same right-grip
+         * sample drives the laser and the host-side rifle zoom. */
+        PSXModOpenXRInput actions;memset(&actions,0,sizeof actions);
+        actions.struct_size=sizeof actions;
+        const int actions_ok=psx_mod_openxr_input(&actions);
+        uint32_t player_input=0;
+        if(camera>=0x80000000u && camera<0x801ff000u)
+            player_input=psx_mod_read_word(camera+904u);
+        const unsigned weapon_id=
+            player_input>=0x80000000u && player_input<0x801ff000u
+                ? psx_mod_read_byte(player_input+85u) : 0xffu;
+        g_laser_grip=g_laser && actions_ok && actions.squeeze_active[1] &&
+                     isfinite(actions.squeeze[1]) &&
+                     actions.squeeze[1]>=.55f && actions.squeeze[1]<=1;
+        const int scope_requested=g_openxr && !g_menu_flat &&
+            moh_vr_scope_held(&actions,weapon_id,g_menu_flat);
         memset(&frame, 0, sizeof frame);
         frame.struct_size = sizeof frame;
         frame.period_vblanks = MOH_FLIP_PERIOD_VBLANKS;
@@ -934,6 +1001,15 @@ static void vr_wait_entry(CPUState* cpu, uint32_t address) {
                 g_eye_view[eye].fy_q16 = g_profile_projection[eye][1];
                 g_eye_view[eye].cx_delta_q16 = g_profile_projection[eye][2];
                 g_eye_view[eye].cy_delta_q16 = g_profile_projection[eye][3];
+            }
+            if(scope_requested) {
+                PSXModRenderView scoped[2]={g_eye_view[0],g_eye_view[1]};
+                if(moh_vr_scope_apply_zoom(&scoped[0],MOH_VR_SCOPE_ZOOM) &&
+                   moh_vr_scope_apply_zoom(&scoped[1],MOH_VR_SCOPE_ZOOM)) {
+                    g_eye_view[0]=scoped[0];g_eye_view[1]=scoped[1];
+                    g_scope_active=1;
+                    psx_mod_counter_add("mohu.vr.scope.frame",1);
+                }
             }
             /* Reverted: forcing the guest focal here filled the eye surface but threw away the
              * headset's projection, which makes both eyes geometrically wrong. The margin needs the
@@ -1387,7 +1463,8 @@ static void vr_entity_activate(void) {
     if (g_stereo && g_projective)
         psx_mod_set_render_projective(1);
     if (g_openxr) (void)psx_mod_openxr_enable(1);
-    g_scene_age=4;g_native_surface=-1;vr_native_surface_mode(1);
+    g_scene_age=MOH_VR_FRONTEND_IDLE_VBLANKS;
+    g_native_surface=-1;vr_native_surface_mode(1,0);
     if (g_movement) {
         (void)psx_mod_set_controller_mode_override(0,PSX_MOD_CONTROLLER_ANALOG);
         (void)psx_mod_set_controller_presentation_policy(0,vr_controller_mode,

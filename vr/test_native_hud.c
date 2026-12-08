@@ -23,6 +23,12 @@ static void content(void) {
 }
 int main(void) {
     putenv("PSX_VR_WRIST_HUD=1");putenv("PSX_VR_WRIST_REPLACE=1");
+    CHECK(moh_vr_native_surface_allowed(0,1,9,0,1,1));
+    CHECK(moh_vr_native_surface_allowed(1,0,9,0,1,0));
+    CHECK(!moh_vr_native_surface_allowed(1,1,0,0,1,0));
+    CHECK(moh_vr_native_surface_allowed(1,1,9,0,1,1));
+    CHECK(moh_vr_native_surface_allowed(1,1,9,1,1,0));
+    CHECK(moh_vr_native_surface_allowed(1,1,9,0,0,0));
     hands.focused=hands.origin_valid=1;
     for(int i=0;i<2;i++){hands.pose[i][0].active=1;hands.pose[i][0].flags=15;hands.pose[i][0].orientation_xyzw[3]=1;}
     content();moh_vr_hud_frame(1.2f);CHECK(moh_vr_hud_set_native(black,white));moh_vr_hud_prepare();
